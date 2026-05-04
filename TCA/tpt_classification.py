@@ -99,7 +99,7 @@ def Calculator(result_dict):
     print('acc: ', acc*100)
     print('ece: ', ece_data[0]*100)
           
-    return 
+    return acc*100, ece_data[0]*100
 
 
 def select_confident_samples(logits, top):
@@ -161,7 +161,7 @@ def test_time_tuning(model, inputs, optimizer, scaler, args):
                     output2 = model(inputs) 
 
         if 'ctpt' in args.run_type:
-            print("CTPT",args.lambda_term)
+            # print("CTPT",args.lambda_term)
             if output == None and output2 == None:
                 single_output = model(args.image)
 
@@ -415,7 +415,7 @@ def main_worker(gpu, args, result_dict):
         print("number of test samples: {}".format(len(val_dataset)))
         val_loader = torch.utils.data.DataLoader(
                     val_dataset,
-                    batch_size=batchsize, shuffle=True,
+                    batch_size=batchsize, shuffle=False,  #TODO Change shuffle to True when normal run
                     num_workers=args.workers, pin_memory=True)
         
             
@@ -480,6 +480,9 @@ def test_time_adapt_eval(val_loader, model, model_state, optimizer, optim_state,
         model.l2_norm_cal_ctpt = False
         model.l2_norm_cal_tca = False
 
+    ctx_norms_after = []
+    similarities_after = []
+
     for i, (images, target) in enumerate(val_loader):
         
         assert args.gpu is not None
@@ -509,8 +512,23 @@ def test_time_adapt_eval(val_loader, model, model_state, optimizer, optim_state,
                     # for model in list_of_models:
                     #     model.reset()
             optimizer.load_state_dict(optim_state)
-
+            
+            if i < 5:
+                print(f"Before tuning for image {i}, ctx norm: {model.prompt_learner.ctx.norm().item()}")
+                matches_before = model.prompt_learner.get_prompt_token_vocab_matches(top_k=1, batch_idx=0)
+                print(f"Image {i} prompt token matches BEFORE tuning:")
+                for token_idx, token_matches in enumerate(matches_before):
+                    for token_id, token_text, sim in token_matches:
+                        print(f"  Token idx={token_idx} | Closest: '{token_text}' | id={token_id} | sim={sim:.4f}")
             test_time_tuning(model, images, optimizer, scaler, args)
+            ctx_norm = model.prompt_learner.ctx.norm().item()
+            ctx_norms_after.append(ctx_norm)
+            matches_after = model.prompt_learner.get_prompt_token_vocab_matches(top_k=1, batch_idx=0)
+            if not similarities_after:
+                similarities_after = [[] for _ in range(len(matches_after))]
+            for token_idx, token_matches in enumerate(matches_after):
+                sim = token_matches[0][2]
+                similarities_after[token_idx].append(sim)
             # for (i, model) in enumerate(list_of_models):
             #     list_of_optimizers[i].load_state_dict(list_of_optim_state[i])
 
@@ -542,12 +560,19 @@ def test_time_adapt_eval(val_loader, model, model_state, optimizer, optim_state,
                     # output = sum(list_of_outputs)/len(list_of_outputs)
                     # print("output", output.shape)
 
+        # if hasattr(model, 'prompt_learner') and i<5:
+        #     matches = model.prompt_learner.get_prompt_token_vocab_matches(top_k=1, batch_idx=0)
+        #     print(f"Prompt token matching for image {i} after prediction:")
+        #     for token_idx, token_matches in enumerate(matches):
+        #         for token_id, token_text, sim in token_matches:
+        #             print(f"  Token idx={token_idx} | Closest: '{token_text}' | sim={sim:.4f}")
+
 
         if 'ts' not in args.run_type:
             if 'tca' in args.run_type:
                 softmax_output = output
             else:
-                print("CTPT")
+                # print("CTPT")
                 softmax_output = softmax(output) 
             # print(softmax_output == output)
             
@@ -587,6 +612,16 @@ def test_time_adapt_eval(val_loader, model, model_state, optimizer, optim_state,
 
     progress.display_summary()
 
+    if ctx_norms_after:
+        mean_ctx = np.mean(ctx_norms_after)
+        std_ctx = np.std(ctx_norms_after)
+        print(f"Average ctx norm after tuning: {mean_ctx:.4f} ± {std_ctx:.4f}")
+    for token_idx in range(len(similarities_after)):
+        if similarities_after[token_idx]:
+            mean_sim = np.mean(similarities_after[token_idx])
+            std_sim = np.std(similarities_after[token_idx])
+            print(f"Token {token_idx} average similarity after tuning: {mean_sim:.4f} ± {std_sim:.4f}")
+
     return [top1.avg, top5.avg]
 
 
@@ -605,7 +640,7 @@ if __name__ == '__main__':
     parser.add_argument('--lr', '--learning-rate', default=5e-3, type=float,
                         metavar='LR', help='initial learning rate', dest='lr')
     parser.add_argument('-p', '--print-freq', default=200, type=int,
-                        metavar='N', help='print frequency (default: 10)')
+                        metavar='N', help='print frequency (default: 10)')   
     parser.add_argument('--gpu', default=6, type=int,
                         help='GPU id to use.')
     parser.add_argument('--tpt', action='store_true', default=False, help='run test-time prompt tuning')
@@ -640,7 +675,6 @@ if __name__ == '__main__':
     result_dict = {'max_confidence': [], 'prediction': [], 'label': []}
     main(args, result_dict)
     acc, ece = Calculator(result_dict)
-
 
 
 

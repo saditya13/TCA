@@ -1,0 +1,7 @@
+TCA/data/
+TCA/~/
+__pycache__/
+*.pyc
+*.pyo
+*.pt
+Training_Runs/

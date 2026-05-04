@@ -91,6 +91,7 @@ class PromptLearner(nn.Module):
         self.batch_size = batch_size
         self.num_attributes = num_attributes
         self.attributes = attributes
+        self.vocab_embeddings = clip_model.token_embedding.weight
 
         # self.ctx, prompt_prefix = self.reset_prompt(ctx_dim, ctx_init, clip_model)
 
@@ -256,6 +257,48 @@ class PromptLearner(nn.Module):
         # self.tokenized_prompts = mean_tokenized_prompts
         self.tokenized_prompts = tokenized_prompts
         self.classnames = classnames
+    
+    def get_prompt_token_vocab_matches(self, top_k=1, batch_idx=0, skip_special=False):
+        """
+        Return the top-K nearest BPE vocabulary tokens for each learned prompt token embedding.
+
+
+        Returns a list of length n_ctx, where each element is a list of tuples:
+            (token_id, decoded_token, similarity)
+        """
+        prompt_ctx = self.ctx
+        if prompt_ctx.dim() == 3:
+            prompt_ctx = prompt_ctx[batch_idx]
+
+
+        prompt_ctx = prompt_ctx.detach()
+        vocab_embeddings = self.vocab_embeddings.detach()
+
+
+        prompt_norm = prompt_ctx / prompt_ctx.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+        vocab_norm = vocab_embeddings / vocab_embeddings.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+
+
+        similarities = prompt_norm @ vocab_norm.t()
+        top_values, top_indices = similarities.topk(top_k, dim=-1)
+
+
+        results = []
+        for values, indices in zip(top_values, top_indices):
+            token_matches = []
+            for sim, token_id in zip(values.tolist(), indices.tolist()):
+                token_text = _tokenizer.decode([token_id])
+                token_matches.append((token_id, token_text, sim))
+            results.append(token_matches)
+
+
+        if skip_special:
+            # CLIP special tokens are typically not directly human-readable; filter by token text if needed.
+            # This ray of logic is intentionally left simple so callers can customize it as required.
+            results = [[match for match in token_matches if match[1] not in ['[CLS]', '[SEP]']] for token_matches in results]
+
+
+        return results
 
     def forward(self, init=None):
         # the init will be used when computing CLIP directional loss
@@ -510,4 +553,3 @@ def get_coop(clip_arch, test_set, device, n_ctx, ctx_init, num_attributes, multi
                             n_ctx=n_ctx, ctx_init=ctx_init, learned_cls=learned_cls)
 
     return model
-
